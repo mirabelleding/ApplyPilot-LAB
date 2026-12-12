@@ -1,48 +1,247 @@
 # Architecture
 
-The preparation pipeline and application execution are independent orchestration layers.
-The distribution is `applypilot-laboratoire`; its Python namespace is `applypilot_lab`.
-Runtime data remains under `~/.applypilot/`. Database schemas and application
-outcome values are unchanged by this structural refactor.
+ApplyPilot-Laboratoire separates vacancy acquisition, application preparation,
+and browser-driven execution into independently configurable stages. Its
+execution architecture combines general-purpose agents, specialized integrations,
+and deterministic computational methods.
 
-The top-level packages separate vacancy processing, document preparation, pipeline
-orchestration, agentic automation, interfaces and runtime infrastructure.
+The distribution is `applypilot-laboratoire`, with the Python namespace
+`applypilot_lab`. Both `applypilot` and `pilot` expose the same CLI entry point.
+Runtime data is stored under `~/.applypilot/` by default, or under the directory
+specified by `APPLYPILOT_DIR`.
+
+## Package Organization
+
+Paths are relative to `src/applypilot_lab/`.
 
 | Package | Responsibility |
 |---|---|
-| `automation/ai/` | Autonomous agent protocol adapters, model clients and response parsing |
-| `automation/apply/` | Application management, outcome policies, prompts and execution |
-| `interfaces/cli/` | Command registration, command handlers and initialization wizard |
-| `runtime/config/` | Runtime configuration, validated schemas and packaged YAML resources |
-| `documents/` | Résumé ingestion, tailoring, cover letters, validation and PDF rendering |
-| `runtime/infrastructure/` | Shared process, network, browser, provenance, security and telemetry services |
-| `automation/integrations/` | Optional external services and MCP servers |
-| `automation/learning/` | Persistent applicant knowledge, account observations and agent reflection |
+| `vacancies/` | Vacancy identity, canonicalization, discovery, enrichment, scoring, and storage |
+| `documents/` | Résumé ingestion, tailoring, cover letters, validation, and PDF rendering |
 | `pipeline/` | Preparation stage orchestration |
+| `automation/ai/` | Agent protocol adapters, model clients, response parsing, and event normalization |
+| `automation/apply/` | Application management, prompts, outcome policies, and execution |
+| `automation/integrations/` | External services and specialized MCP interfaces |
+| `automation/learning/` | Persistent knowledge, account observations, reflection, and semantic retrieval |
+| `runtime/config/` | Validated configuration schemas, runtime settings, and packaged resources |
+| `runtime/infrastructure/` | Shared process, browser, network, security, provenance, and telemetry services |
+| `interfaces/cli/` | CLI registration, command handlers, and initialization |
 | `interfaces/ui/` | Terminal and HTML presentation |
-| `vacancies/` | Identity, canonicalization, discovery, enrichment, scoring and storage |
 
-## Execution lifecycle
+## Orchestration Layers
 
-`automation.apply.execution.runner` creates one run control, browser manager and dashboard.
-Workers claim vacancies transactionally through `execution.scheduling`, execute
-one session through `execution.session`, and persist classified outcomes.
-`automation.ai.agents.events` translates provider streams into normalized events; the
-application stream consumer owns telemetry, dashboard updates, limits and cancellation.
+The preparation pipeline and application execution are separate orchestration
+layers. Persistent vacancy state provides the boundary between them; application
+workers do not need to repeat discovery, scoring, or document generation when
+claiming a prepared vacancy.
 
-The Claude and Codex tool-count and quota policies are preserved independently.
-Chrome cleanup only terminates processes owned by the run; an occupied CDP port is
-reported rather than treated as proof of ownership. Fixed runtime paths and ports
-still assume a single execution per application data directory.
+```mermaid
+flowchart TD
+    Config[Validated applicant and search configuration]
+    Config --> Discover[Vacancy discovery]
+    Discover --> Enrich[Description enrichment]
+    Enrich --> Score[Bidirectional fit evaluation]
+    Score --> Documents[Optional document preparation]
+    Discover --> Jobs[(jobs database)]
+    Enrich --> Jobs
+    Score --> Jobs
+    Documents --> Jobs
+    Jobs --> Scheduler[Transactional vacancy acquisition]
+    Config --> Scheduler
+    Scheduler --> Workers[Application workers]
+    Workers --> Agents[Claude Code / Codex]
+    Agents --> Browser[Playwright MCP / worker browser]
+    Agents --> Tools[Specialized MCP integrations]
+    Tools --> Memory[(Persistent knowledge)]
+    Agents --> Reflection[Structured reflection]
+    Reflection --> Memory
+    Workers --> Outcomes[Outcome classification]
+    Outcomes --> Jobs
+    Workers --> Telemetry[(Execution telemetry)]
+```
 
-## Compatibility
+The diagram represents functional responsibilities and data dependencies, not a
+literal call graph or a mandatory sequence of every stage.
 
-Install the distribution rather than importing individual implementation files
-from a source directory. The `applypilot` and `pilot` console commands invoke Laboratoire.
-MCP module entry points and internal imports use the new `applypilot_lab` namespace.
+### Preparation Pipeline
 
-Employer exclusion belongs to the vacancy domain. `vacancies.exclusions`
-normalizes explicit employer identities and supplies a connection-local eligible
-work queue over canonical aliases. Discovery providers reject known excluded
-employers early; enrichment persists newly resolved identity. Operational queues
-apply current preferences without overwriting historical application status.
+`pipeline.runner` coordinates the configured preparation stages, while
+`pipeline.stages` defines their execution responsibilities. Stages can be
+selected individually or executed as a pipeline; streaming mode permits
+concurrent stage execution.
+
+Vacancy identity is maintained independently of discovery source. Original
+observations are retained, while canonical identities provide a shared work
+queue for subsequent processing. Employer exclusions are evaluated against
+normalized identities and explicit aliases rather than destructive deletion of
+historical records. Discovery rejects known excluded employers early; enrichment
+can resolve additional identity information.
+
+The scoring model evaluates candidate suitability and position desirability.
+The aggregate is computed programmatically using configurable weights rather
+than delegated to the model. Document preparation is optional; when résumé
+tailoring is disabled, application execution uses the original résumé.
+
+See [Preparation Pipeline](pipeline.md) for stage semantics and
+[Configuration](configuration.md) for discovery policies and scoring settings.
+
+### Application Execution
+
+The application execution layer acquires eligible vacancies from persistent
+state and coordinates worker-specific browser sessions, agent invocation,
+outcome classification, and telemetry. The preparation LLM provider is
+configured independently of the application agent.
+
+## Application Execution Architecture
+
+Paths below are relative to `automation/apply/execution/`.
+
+| Module | Responsibility |
+|---|---|
+| `runner.py` | Run initialization and coordination of workers, dashboard, browser manager, and telemetry |
+| `lifecycle.py` | Run lifecycle and runtime-directory execution constraints |
+| `control.py` | Shared run control and cancellation coordination |
+| `worker.py` | Worker lifecycle, vacancy acquisition, attempt execution, and persistence |
+| `scheduling.py` | Transactional vacancy claims, eligibility predicates, and result persistence |
+| `session.py` | Execution of an individual application session |
+| `chrome.py` | Browser lifecycle and worker browser management |
+| `stream.py` | Consumption of agent events, execution limits, and telemetry updates |
+| `diagnostics.py` | Execution diagnostics |
+
+```mermaid
+sequenceDiagram
+    participant R as Run coordinator
+    participant W as Worker
+    participant Q as Vacancy scheduler
+    participant S as Application session
+    participant A as Agent adapter
+    participant T as Telemetry
+    R->>W: Initialize worker
+    W->>Q: Acquire eligible vacancy
+    Q-->>W: Transactionally claimed vacancy
+    W->>S: Execute attempt
+    S->>A: Invoke configured agent
+    A-->>S: Normalized execution events
+    S->>T: Execution measurements
+    S-->>W: Session result
+    W->>Q: Persist classified outcome
+    W->>T: Record attempt outcome
+```
+
+### Transactional Acquisition and Concurrency
+
+Vacancy acquisition uses SQLite `BEGIN IMMEDIATE` to evaluate eligibility and
+persist the claim within one write transaction. A successful claim records the
+worker identity, acquisition timestamp, and `in_progress` state before the
+worker proceeds to execution.
+
+Batch selection filters the canonical work queue by the configured fit threshold,
+retry eligibility, document readiness, and applicable exclusions. Eligible
+vacancies are selected using `ORDER BY RANDOM()` rather than a fixed ordering
+by fit score or employer. Explicit target selection follows a separate query
+path and still applies identity and concurrency guards.
+
+The claim predicates account for duplicate application targets, active ATS
+provider claims, and (when recruitment-mail integration is enabled) concurrent
+applications associated with the same identified employer. These are scheduling
+constraints within the shared application state, not guarantees about external
+provider availability or the completeness of employer identification.
+
+An advisory lock scoped to the runtime directory prevents concurrent independent
+application runners against the same application state. Worker concurrency
+within a single run is distinct from the concurrency of independent runs and
+from preparation-stage request budgets.
+
+### Agent Protocol Abstraction
+
+`automation/ai/agents/` adapts Claude Code and Codex execution protocols to the
+application layer. Provider-specific streams are translated into normalized
+execution events by `automation.ai.agents.events`. The application stream
+consumer owns execution limits, cancellation, dashboard updates, and telemetry.
+Provider-specific quota and tool-count semantics remain distinct where required.
+
+This separates provider protocol handling from application outcome policies
+and operational presentation. The normalized interface does not imply that
+providers expose identical usage measurements or execution capabilities.
+
+### Outcome and Lifecycle Management
+
+Application-level outcomes are classified separately from individual browser
+interaction errors. A failed tool call may be recoverable within a session;
+reason-based classification determines whether a vacancy is retryable, excluded,
+or requires review or direct human participation.
+
+Quota exhaustion is a run-level condition rather than an ordinary vacancy
+failure. Claims may be released for later execution; uncertain submission states
+are retained for review rather than automatically retried.
+
+See [Execution and Diagnostics](execution.md) for outcome definitions, retry
+policies, execution constraints, and telemetry queries.
+
+## Hybrid Execution Boundaries
+
+The application agent handles contextual interpretation, task sequencing, and
+interaction with heterogeneous application forms. Deterministic components
+handle operations whose semantics can be specified programmatically.
+
+| Operation | Execution mechanism |
+|---|---|
+| Configuration validation | Strict Pydantic schemas |
+| Vacancy identity and acquisition | Canonicalization, database predicates, and transactions |
+| Candidate suitability and desirability | LLM evaluation with programmatic score aggregation |
+| Narrative answer retrieval | Exact matching, local neural embedding inference, and similarity ranking |
+| Narrative compatibility and field entry | Agent-mediated selection and browser interaction |
+| Simplify control inspection and activation | Dedicated Python/Playwright MCP integration |
+| Recruitment email diagnostics | Scoped read-only Gmail MCP integration |
+| Outcome classification and persistence | Programmatic policies and database operations |
+| Execution telemetry | Provider event normalization and persistent measurements |
+
+Tool invocation may remain agent-mediated even when the invoked operation is
+implemented programmatically. In particular, semantic retrieval does not ensure
+that the agent selects a compatible answer or enters it verbatim. Similarly,
+programmatic browser control detection does not guarantee that an external
+extension or employer portal completes its intended operation.
+
+See [Dense Semantic Retrieval](dense-semantic-retrieval.md) and
+[Optional Integrations](integrations.md) for implementation details.
+
+## Persistent State
+
+The default runtime directory contains distinct configuration, knowledge,
+execution, and diagnostic artefacts.
+
+| Location | Responsibility |
+|---|---|
+| `settings/` | Applicant profile, search configuration, provider settings, and runtime inputs |
+| `db/applypilot.db` | Vacancy records, application state, and discovery-related persistence |
+| `db/memory.db` | Operational reflections, lessons, account observations, issues, and the rebuildable answer index |
+| `db/telemetry.db` | Run and attempt measurements, agent usage, and source provenance |
+| `learning/` | Human-maintained knowledge and narrative answers; generated operational views |
+| `logs/`, `reviews/` | Run diagnostics, browser output, and optional review artefacts |
+| `apply-workers/`, `chrome-workers/` | Worker-specific execution and browser artefacts |
+
+The separation of application state, knowledge, and telemetry permits different
+persistence and interpretation policies. Telemetry is not the authority for
+application status; operational memory is not the authority for applicant facts
+or consent; the semantic index is not the authority for narrative answer text.
+
+See [Persistent Knowledge](persistent-knowledge.md) for knowledge authority and
+synchronization semantics.
+
+## Runtime Isolation and Security
+
+Chrome cleanup is limited to processes owned by the execution run. An occupied
+CDP port is reported rather than treated as evidence that the process belongs
+to the runner. Separate runtime directories alone do not guarantee port or
+browser-profile isolation.
+
+The current agent launchers use broad execution permissions. Prompt policies
+are not a technical sandbox, and externally retrieved content must be treated
+as untrusted. Application execution should use an isolated, least-privilege
+environment with dedicated browser profiles and no unrelated credentials.
+A dry run prevents the intended final submission but can still produce side
+effects such as account registration or saved form state. Review uncertain
+submission states before retrying.
+
+See [Security and Privacy](SECURITY.md) for trust boundaries, data handling,
+and human-verification requirements.

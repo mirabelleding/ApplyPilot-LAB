@@ -2,9 +2,9 @@ name: Tests
 
 on:
   push:
-    branches: [mi77-lab]
+    branches: [main]
   pull_request:
-    branches: [mi77-lab]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
